@@ -66,7 +66,11 @@ Larger diffs use `--strategy guided`. Tree-sitter groups edits in a TypeScript o
 
 Guided search tries to move chunks and then individual units out of the first valid feature patch. The report sets `one_minimal` when no single unit can move and preserve the checks. A budget stop during minimization keeps the last verified split and leaves that flag false. Guided search never claims a global minimum. If it finds nothing, the result is inconclusive.
 
-The default `--budget 512` counts candidate partitions after preflight. `--timeout 60` limits each command in seconds. Exit 0 from a command means pass, 1 through 125 mean failure. Other statuses, signals and timeouts stop the search as inconclusive. Use `--verbose` to stream check output to stderr. Commands and logs are excluded from the evidence.
+The default `--budget 512` counts candidate partitions after preflight. `--timeout 60` limits each command in seconds. Use `--verbose` to stream check output to stderr. Commands and logs are excluded from the evidence.
+
+- For `--feature` and `--remainder`, return 0 when the behavior is present and 1 when absent. Have the driver return a different code for setup errors. A test driver that returns 1 for missing dependencies can mislead the search.
+- For `--check`, return 0 on success and 1 through 124 for a rejection. This allows compilers to report diagnostics with codes such as 2.
+- Other statuses, signals and timeouts stop the search as inconclusive.
 
 Use `--json` for machine-readable results, including the ordered search trace, check exits and tree IDs. The CLI returns 0 on success, 1 when every partition failed or a saved split failed verification, 2 for invalid inputs, preconditions or Git errors, and 3 for inconclusive runs. Failed searches write no patches. Verification requires UTF-8 paths and trees without symlinks or submodules.
 

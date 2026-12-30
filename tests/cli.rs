@@ -575,3 +575,18 @@ fn file_directory_replacements_are_indivisible_in_both_directions() {
         }
     }
 }
+
+#[test]
+fn probe_setup_errors_do_not_count_as_evidence_of_absence() {
+    let repo = pair();
+    let missing = "if grep -q 'a = 1' lib.ts; then exit 0; else exit 2; fi";
+    let r = repo.json(&split(missing, "true"), 3);
+    assert_eq!(r["reason"], "base: feature exited with 2");
+    let fails_on_remainder = "if grep -q 'a = 1' lib.ts; then exit 0; elif grep -q 'b = 1' lib.ts; then exit 2; else exit 1; fi";
+    let r = repo.json(&split(fails_on_remainder, "true"), 3);
+    assert_eq!(r["status"], "inconclusive");
+    assert_eq!(r["search"]["attempts"], 1);
+    let skipped = repo.json(&split(A, "exit 125"), 3);
+    assert_eq!(skipped["status"], "inconclusive");
+    assert!(!repo.root.join("../out").exists());
+}

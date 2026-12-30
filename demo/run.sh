@@ -30,8 +30,8 @@ fi
 git -C "$repo" fission inspect --from HEAD^
 git -C "$repo" fission split --from HEAD^ --out "$out" \
   --check 'tsc --strict --skipLibCheck --outDir build cart.ts && node check.cjs baseline' \
-  --feature 'tsc --noCheck --outDir build cart.ts && node check.cjs coupon' \
-  --remainder 'tsc --noCheck --outDir build cart.ts && node check.cjs pickup'
+  --feature 'tsc --noCheck --outDir build cart.ts || exit 125; node check.cjs coupon' \
+  --remainder 'tsc --noCheck --outDir build cart.ts || exit 125; node check.cjs pickup'
 
 node - "$out/evidence.json" <<'JS'
 const assert = require('node:assert/strict')

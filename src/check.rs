@@ -22,10 +22,10 @@ pub struct Checks {
     /// Trusted shell command that must pass on every accepted tree. Repeatable.
     #[arg(long = "check", required = true)]
     baseline: Vec<String>,
-    /// Trusted shell test for the behavior to isolate.
+    /// Trusted test for the behavior to isolate. Exit 0 for present, 1 for absent.
     #[arg(long)]
     feature: String,
-    /// Optional trusted shell test for behavior exclusive to the remainder.
+    /// Trusted remainder test. Exit 0 for present, 1 for absent.
     #[arg(long)]
     remainder: Option<String>,
     /// Time limit per shell command in seconds.
@@ -64,6 +64,12 @@ pub enum Role {
     Target,
     Feature,
     Remainder,
+}
+
+#[derive(Clone, Copy)]
+enum Expectation {
+    Baseline,
+    Probe(bool),
 }
 
 impl Checks {
@@ -138,7 +144,7 @@ impl Checks {
         let feature = (
             "feature".to_owned(),
             &self.feature,
-            matches!(role, Role::Target | Role::Feature),
+            Expectation::Probe(matches!(role, Role::Target | Role::Feature)),
         );
         let mut commands = Vec::new();
         // Reject most candidates with the targeted test before a full build.
@@ -146,7 +152,7 @@ impl Checks {
             commands.push(feature.clone());
         }
         for (i, cmd) in self.baseline.iter().enumerate() {
-            commands.push((format!("check_{}", i + 1), cmd, true));
+            commands.push((format!("check_{}", i + 1), cmd, Expectation::Baseline));
         }
         if role != Role::Feature {
             commands.push(feature);
@@ -155,7 +161,7 @@ impl Checks {
             commands.push((
                 "remainder".into(),
                 cmd,
-                matches!(role, Role::Target | Role::Remainder),
+                Expectation::Probe(matches!(role, Role::Target | Role::Remainder)),
             ));
         }
         let results = log.by_tree.entry(tree.into()).or_default();
@@ -172,10 +178,16 @@ impl Checks {
                 results.insert(name.clone(), exit);
                 exit
             };
+            // Only a normal assertion failure is evidence of absence. Compilers
+            // may use other exit codes for diagnostics on intermediate trees.
+            let (pass, max_code) = match expected {
+                Expectation::Baseline => (true, 124),
+                Expectation::Probe(present) => (present, 1),
+            };
             match exit {
-                Exit::Code(code @ 0..=125) if (code == 0) == expected => (),
-                Exit::Code(code @ 0..=125) => {
-                    let expectation = if expected { "pass" } else { "fail" };
+                Exit::Code(code) if code <= max_code && (code == 0) == pass => (),
+                Exit::Code(code) if code <= max_code => {
+                    let expectation = if pass { "pass" } else { "fail" };
                     return Ok(Verdict::Reject(format!(
                         "{name} must {expectation} (exit {code})"
                     )));

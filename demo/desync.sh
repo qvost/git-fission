@@ -32,5 +32,5 @@ git -C "$repo" fission split --from "$base" --to "$target" --path src/simulation
   --strategy "$strategy" --out "$out" \
   --check 'tsc --strict --noEmit --skipLibCheck --target ES2022 --module ESNext --moduleResolution Bundler src/simulation.ts' \
   --check 'tsx --test tests/replay.test.ts' \
-  --feature 'cp "$probes/jitter.ts" tests/isolated.ts && tsx --test tests/isolated.ts' \
-  --remainder 'cp "$probes/near.ts" tests/isolated.ts && tsx --test tests/isolated.ts'
+  --feature 'cp "$probes/jitter.ts" tests/isolated.ts || exit 125; tsx --test tests/isolated.ts' \
+  --remainder 'cp "$probes/near.ts" tests/isolated.ts || exit 125; tsx --test tests/isolated.ts'
