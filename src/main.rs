@@ -1,7 +1,9 @@
 mod diff;
 mod git;
+mod patch;
+mod tree;
 
-use std::process::ExitCode;
+use std::{path::PathBuf, process::ExitCode};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
@@ -23,6 +25,17 @@ struct Cli {
 enum Action {
     /// List the changes that can be assigned to either patch.
     Inspect(Range),
+    /// Export a manual split and verify patch replay without running checks.
+    Partition {
+        #[command(flatten)]
+        range: Range,
+        /// Comma-separated unit IDs for the feature side.
+        #[arg(long, value_delimiter = ',', required = true)]
+        take: Vec<usize>,
+        /// New directory outside the source repository.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -47,6 +60,24 @@ fn run(cli: &Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&diff)?);
             } else {
                 diff.print();
+            }
+        }
+        Action::Partition { range, take, out } => {
+            let dir = git::destination(out)?;
+            let diff = Diff::read(&store, &range.from, &range.to, &range.paths)?;
+            let builder = tree::Builder::new(&store, &diff)?;
+            let bundle = patch::Bundle::build(&builder, take.iter().copied().collect())?;
+            let report = serde_json::to_string_pretty(&serde_json::json!({
+                "schema": 1, "status": "partitioned", "diff": diff, "split": bundle.split,
+            }))?;
+            bundle.save(&dir, &report)?;
+            if cli.json {
+                println!("{report}");
+            } else {
+                println!(
+                    "Wrote {dir:?}. Both patch orders reproduced {}. No checks ran.",
+                    builder.scoped_tree
+                );
             }
         }
     }

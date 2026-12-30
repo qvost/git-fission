@@ -1,4 +1,4 @@
-use std::str;
+use std::{ops::Range, str};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -12,6 +12,15 @@ pub struct Span {
 }
 
 impl Span {
+    pub fn bytes(&self, offsets: &[usize]) -> Result<Range<usize>> {
+        // A zero-length range starts just after the numbered line.
+        let line = self.start - usize::from(self.count != 0);
+        Ok(*offsets.get(line).context("hunk starts after EOF")?
+            ..*offsets
+                .get(line + self.count)
+                .context("hunk ends after EOF")?)
+    }
+
     fn parse(range: &str, sign: char) -> Result<Self> {
         let numbers = range.strip_prefix(sign).context("invalid hunk range")?;
         let (start, count) = numbers.split_once(',').unwrap_or((numbers, "1"));

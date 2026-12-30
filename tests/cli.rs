@@ -94,3 +94,75 @@ fn inspect_uses_commits_and_literal_paths() {
         "error"
     );
 }
+
+#[test]
+fn replays_both_orders_with_binary_files_and_overlapping_context() {
+    let repo = Repo::new();
+    repo.write("a b", b"one\r\nkeep\r\ntwo");
+    repo.write("b", b"\x00old");
+    repo.write("c", b"delete");
+    repo.commit();
+    repo.write("a b", b"zero\r\none\r\nkeep\r\nthree");
+    repo.write("b", b"\x00new");
+    fs::remove_file(repo.root.join("c")).unwrap();
+    repo.write("d", b"add");
+    repo.commit();
+    let target = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let before = repo.git(&["count-objects"]);
+    let args = [
+        "partition",
+        "--from",
+        "HEAD^",
+        "--take",
+        "1,3,4",
+        "--out",
+        "../bundle",
+    ];
+    let report = repo.json(&args, 0);
+    assert_eq!(report["split"]["reassembled_tree"], target);
+    assert_eq!(repo.git(&["count-objects"]), before);
+    assert_eq!(repo.json(&args, 2)["status"], "error");
+    repo.git(&["checkout", "--detach", "HEAD^"]);
+    for side in ["feature", "remainder"] {
+        repo.git(&["reset", "--hard", "HEAD"]);
+        repo.git(&["apply", "--index", &format!("../bundle/{side}.patch")]);
+        assert_eq!(repo.git(&["write-tree"]), report["split"][side]["tree"]);
+        let first: &[u8] = if side == "feature" {
+            b"zero\r\none\r\nkeep\r\ntwo"
+        } else {
+            b"one\r\nkeep\r\nthree"
+        };
+        assert_eq!(fs::read(repo.root.join("a b")).unwrap(), first);
+        repo.git(&["apply", "--index", &format!("../bundle/after-{side}.patch")]);
+        assert_eq!(repo.git(&["write-tree"]), target);
+    }
+}
+
+#[test]
+fn rejects_invalid_selections_and_unsafe_output() {
+    let repo = Repo::new();
+    repo.write("file", b"old");
+    repo.commit();
+    repo.write("file", b"new");
+    repo.write("other", b"new");
+    repo.commit();
+    for (out, units) in [
+        ("here", "1"),
+        (".git/result", "1"),
+        ("../out", "0"),
+        ("../out", "3"),
+        ("../out", "1,2"),
+    ] {
+        let args = [
+            "partition",
+            "--from",
+            "HEAD^",
+            "--take",
+            units,
+            "--out",
+            out,
+        ];
+        assert_eq!(repo.json(&args, 2)["status"], "error");
+        assert!(!repo.root.join(out).exists());
+    }
+}

@@ -1,4 +1,9 @@
-use std::{env, fs, path::Path, process::Command};
+use std::{
+    env, fs,
+    io::{Seek, Write},
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Context, Result, ensure};
 use tempfile::TempDir;
@@ -11,9 +16,15 @@ pub fn clear_git_env(command: &mut Command) {
     }
 }
 
-fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
+fn git(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
     clear_git_env(&mut cmd);
+    if let Some(bytes) = input {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(bytes)?;
+        file.rewind()?;
+        cmd.stdin(file);
+    }
     let output = cmd
         .current_dir(cwd)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -35,13 +46,38 @@ fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 fn source(args: &[&str]) -> Result<String> {
-    let mut text = String::from_utf8(git(Path::new("."), args)?)?;
+    let mut text = String::from_utf8(git(Path::new("."), args, None)?)?;
     ensure!(
         text.pop() == Some('\n') && !text.contains('\n'),
         "expected one line from git {}",
         args[0]
     );
     Ok(text)
+}
+
+fn outside_source(path: &Path) -> Result<PathBuf> {
+    let dir = path
+        .canonicalize()
+        .with_context(|| format!("cannot open directory {path:?}"))?;
+    for flag in ["--show-toplevel", "--absolute-git-dir", "--git-common-dir"] {
+        let root = source(&["rev-parse", "--path-format=absolute", flag])?;
+        ensure!(
+            !dir.starts_with(Path::new(&root).canonicalize()?),
+            "choose a directory outside the source repository: {dir:?}"
+        );
+    }
+    Ok(dir)
+}
+
+pub fn destination(path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().context("expected a new directory name")?;
+    let absolute = env::current_dir()?.join(path);
+    let dir = outside_source(absolute.parent().context("missing parent directory")?)?.join(name);
+    ensure!(
+        dir.symlink_metadata().is_err(),
+        "output already exists: {dir:?}"
+    );
+    Ok(dir)
 }
 
 pub fn resolve(rev: &str) -> Result<String> {
@@ -67,7 +103,13 @@ impl Store {
             "objects",
         ])?;
         let format = source(&["rev-parse", "--show-object-format"])?;
-        let store = Self(tempfile::Builder::new().prefix("fission-").tempdir()?);
+        let parent =
+            outside_source(&env::temp_dir()).context("invalid temporary directory (TMPDIR)")?;
+        let store = Self(
+            tempfile::Builder::new()
+                .prefix("fission-")
+                .tempdir_in(parent)?,
+        );
         store.run(&[
             "init",
             "--bare",
@@ -82,6 +124,14 @@ impl Store {
     }
 
     pub fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
-        git(self.0.path(), args)
+        git(self.0.path(), args, None)
+    }
+
+    pub fn feed(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+        git(self.0.path(), args, Some(input))
+    }
+
+    pub fn write_tree(&self) -> Result<String> {
+        Ok(String::from_utf8(self.run(&["write-tree"])?)?.trim().into())
     }
 }
