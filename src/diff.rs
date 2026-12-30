@@ -1,4 +1,8 @@
-use std::{ops::Range, str};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    str,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -100,16 +104,27 @@ impl Diff {
         let mut records = str::from_utf8(&raw)
             .context("expected UTF-8 filenames")?
             .split_terminator('\0');
+        let changed: BTreeSet<_> = records.clone().skip(1).step_by(2).collect();
+        let requested: BTreeSet<_> = paths.iter().map(String::as_str).collect();
+        let mut whole_files = BTreeMap::new();
         let mut files = Vec::new();
         let mut omitted_paths = Vec::new();
         let mut unit_count = 0;
         while let Some(header) = records.next() {
-            let path = records
-                .next()
-                .context("missing path in git diff-tree")?
-                .to_owned();
-            if !paths.is_empty() && !paths.contains(&path) {
-                omitted_paths.push(path);
+            let path = records.next().context("missing path in git diff-tree")?;
+            // Adding a/b to the index would silently remove a file named a.
+            // A file/directory replacement must travel as one atomic unit.
+            let root = path
+                .match_indices('/')
+                .map(|(i, _)| &path[..i])
+                .find(|prefix| changed.contains(prefix))
+                .unwrap_or(path);
+            ensure!(
+                requested.contains(root) == requested.contains(path),
+                "select all paths in the file/directory replacement at {root:?}, or omit them all"
+            );
+            if !requested.is_empty() && !requested.contains(path) {
+                omitted_paths.push(path.to_owned());
                 continue;
             }
             let columns: Vec<_> = header.trim_start_matches(':').split(' ').collect();
@@ -137,12 +152,13 @@ impl Diff {
                 }
             };
             let units = if ranges.is_empty() {
-                vec![unit(None)]
+                let id = *whole_files.entry(root).or_insert_with(|| unit(None).id);
+                vec![Unit { id, edit: None }]
             } else {
                 ranges.into_iter().map(Some).map(unit).collect()
             };
             files.push(FileChange {
-                path,
+                path: path.to_owned(),
                 old_mode: old_mode.into(),
                 new_mode: new_mode.into(),
                 old_oid: old_oid.into(),
@@ -152,7 +168,7 @@ impl Diff {
         }
         for path in paths {
             ensure!(
-                files.iter().any(|file| file.path == *path),
+                changed.contains(path.as_str()),
                 "no change for literal path {path:?} in this diff"
             );
         }

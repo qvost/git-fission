@@ -58,7 +58,7 @@ Keep test drivers available across revisions. Tests should check behavior and fa
 
 ## How the search works
 
-Each unit is a zero-context Git hunk, or a whole file for additions, deletions, mode changes and binary diffs. Renames count as deletion and addition. The cache lives for one run and keys results by tree and check. Use deterministic checks. The result cannot establish properties the checks miss.
+Each unit is a zero-context Git hunk, or a whole file for additions, deletions, mode changes and binary diffs. Renames count as deletion and addition. Replacing a file with a directory or the reverse assigns one shared ID to all affected paths. Include all those paths together when filtering. The cache lives for one run and keys results by tree and check. Use deterministic checks. The result cannot establish properties the checks miss.
 
 By default, up to nine units use `--strategy exact`. It tries nonempty partitions in increasing feature size. The first valid split proves minimum feature unit count for these checks. Exhausting all candidates proves there is no split of these units.
 

@@ -104,6 +104,7 @@ impl<'a> Builder<'a> {
     }
 
     pub fn tree(&self, selected: &Selection) -> Result<String> {
+        let mut removals = String::new();
         let mut updates = String::new();
         for (file, text) in self.diff.files.iter().zip(&self.texts) {
             let taken = file
@@ -125,11 +126,17 @@ impl<'a> Builder<'a> {
                     .trim()
                     .to_owned()
             };
-            updates.push_str(&format!("{} {}\t{}\0", file.new_mode, oid, file.path));
+            let batch = if file.new_mode == "000000" {
+                &mut removals
+            } else {
+                &mut updates
+            };
+            batch.push_str(&format!("{} {}\t{}\0", file.new_mode, oid, file.path));
         }
         self.store.run(&["read-tree", &self.diff.base_tree])?;
+        removals.push_str(&updates);
         self.store
-            .feed(&["update-index", "-z", "--index-info"], updates.as_bytes())?;
+            .feed(&["update-index", "-z", "--index-info"], removals.as_bytes())?;
         self.store.write_tree()
     }
 }

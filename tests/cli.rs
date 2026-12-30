@@ -517,3 +517,61 @@ fn json_usage_errors_and_verbose_output_keep_stdout_machine_readable() {
     assert!(stderr.contains("output-marker") && stderr.contains("error-marker"));
     assert!(!json.contains("marker"));
 }
+
+#[test]
+fn file_directory_replacements_are_indivisible_in_both_directions() {
+    let repo = Repo::new();
+    repo.write("a", b"file");
+    repo.write("b", b"one");
+    repo.commit();
+    fs::remove_file(repo.root.join("a")).unwrap();
+    fs::create_dir_all(repo.root.join("a/nested")).unwrap();
+    repo.write("a/child", b"child");
+    repo.write("a/nested/item", b"item");
+    repo.write("b", b"two");
+    repo.commit();
+    for (from, to, out, test) in [
+        (
+            "HEAD^",
+            "HEAD",
+            "../forward",
+            "test -f a/child && test -f a/nested/item",
+        ),
+        ("HEAD", "HEAD^", "../reverse", "test -f a"),
+    ] {
+        let result = repo.json(
+            &[
+                "split",
+                "--from",
+                from,
+                "--to",
+                to,
+                "--out",
+                out,
+                "--check",
+                "test -f b",
+                "--feature",
+                test,
+            ],
+            0,
+        );
+        assert_eq!(result["diff"]["unit_count"], 2);
+        let files = result["diff"]["files"].as_array().unwrap();
+        assert_eq!(files.len(), 4);
+        assert!(files[..3].iter().all(|f| f["units"][0]["id"] == 1));
+        assert_eq!(result["split"]["feature"]["units"], serde_json::json!([1]));
+        assert_eq!(
+            result["split"]["reassembled_tree"],
+            repo.git(&["rev-parse", &format!("{to}^{{tree}}")])
+        );
+        for path in ["a", "a/child"] {
+            let partial = repo.json(&["inspect", "--from", from, "--to", to, "--path", path], 2);
+            assert!(
+                partial["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("file/directory")
+            );
+        }
+    }
+}
