@@ -134,4 +134,33 @@ impl Store {
     pub fn write_tree(&self) -> Result<String> {
         Ok(String::from_utf8(self.run(&["write-tree"])?)?.trim().into())
     }
+
+    pub fn check_modes(&self, tree: &str) -> Result<()> {
+        let listing = self.run(&["ls-tree", "-rz", tree])?;
+        for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            ensure!(
+                entry.starts_with(b"100644 ") || entry.starts_with(b"100755 "),
+                "checks require regular files, found a symlink or submodule: {:?}",
+                String::from_utf8_lossy(entry)
+            );
+        }
+        Ok(())
+    }
+
+    pub fn checkout(&self, tree: &str) -> Result<TempDir> {
+        let dir = tempfile::Builder::new()
+            .prefix("fission-check-")
+            .tempdir()?;
+        let work = dir.path().canonicalize()?;
+        self.run(&["read-tree", tree])?;
+        self.run(&[
+            &format!(
+                "--work-tree={}",
+                work.to_str().context("non-UTF-8 temporary directory")?
+            ),
+            "checkout-index",
+            "--all",
+        ])?;
+        Ok(dir)
+    }
 }

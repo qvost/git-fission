@@ -166,3 +166,181 @@ fn rejects_invalid_selections_and_unsafe_output() {
         assert!(!repo.root.join(out).exists());
     }
 }
+
+fn pair() -> Repo {
+    let repo = Repo::new();
+    repo.write(
+        "lib.ts",
+        b"export const a = 0\n// keep\nexport const b = 0\n",
+    );
+    repo.commit();
+    repo.write(
+        "lib.ts",
+        b"export const a = 1\n// keep\nexport const b = 1\n",
+    );
+    repo.commit();
+    repo
+}
+
+fn split<'a>(feature: &'a str, check: &'a str) -> Vec<&'a str> {
+    vec![
+        "split",
+        "--from",
+        "HEAD^",
+        "--check",
+        check,
+        "--feature",
+        feature,
+        "--out",
+        "../out",
+    ]
+}
+
+const A: &str = "grep -q 'a = 1' lib.ts";
+const B: &str = "grep -q 'b = 1' lib.ts";
+
+#[test]
+fn finds_minimum_and_checks_both_sides_in_fresh_snapshots() {
+    let repo = pair();
+    repo.write("lib.ts", b"staged");
+    repo.git(&["add", "lib.ts"]);
+    repo.write("lib.ts", b"unstaged");
+    repo.write("untracked", b"untouched");
+    let before = [".git/index", "lib.ts", "untracked", ".git/HEAD"]
+        .map(|p| fs::read(repo.root.join(p)).unwrap());
+    let refs = repo.git(&["show-ref"]);
+    let objects = repo.git(&["count-objects"]);
+    let mut args = split(
+        B,
+        "test ! -e .git && test ! -e untracked && echo secret-sentinel && echo changed >lib.ts",
+    );
+    args.extend(["--check", "grep -q keep lib.ts", "--remainder", A]);
+    let result = repo.json(&args, 0);
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["search"]["minimum_proven"], true);
+    assert_eq!(result["search"]["attempts"], 2);
+    assert_eq!(
+        result["search"]["trials"][0]["units"],
+        serde_json::json!([1])
+    );
+    assert_eq!(result["checks"]["cache_hits"], 1);
+    assert_eq!(result["split"]["feature"]["units"], serde_json::json!([2]));
+    assert_eq!(
+        result["split"]["remainder"]["units"],
+        serde_json::json!([1])
+    );
+    for (name, expected) in [("feature", 0), ("remainder", 1)] {
+        let tree = result["split"][name]["tree"].as_str().unwrap();
+        let checks = &result["checks"]["by_tree"][tree];
+        assert_eq!(checks["check_1"]["code"], 0);
+        assert_eq!(checks["check_2"]["code"], 0);
+        assert_eq!(checks["feature"]["code"], expected);
+        assert_eq!(checks["remainder"]["code"], 1 - expected);
+    }
+    let bytes = fs::read_to_string(repo.root.join("../out/evidence.json")).unwrap();
+    assert!(!bytes.contains("secret-sentinel"));
+    assert_eq!(result, serde_json::from_str::<Value>(&bytes).unwrap());
+    assert_eq!(repo.git(&["show-ref"]), refs);
+    assert_eq!(repo.git(&["count-objects"]), objects);
+    assert_eq!(
+        before,
+        [".git/index", "lib.ts", "untracked", ".git/HEAD"]
+            .map(|p| fs::read(repo.root.join(p)).unwrap())
+    );
+    assert_eq!(
+        repo.git(&["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn rejects_a_broken_complement_even_if_the_feature_works() {
+    let repo = pair();
+    let check = "grep -q 'b = 0' lib.ts || grep -q 'a = 1' lib.ts";
+    let result = repo.json(&split(A, check), 1);
+    assert_eq!(result["status"], "unsplittable");
+    assert_eq!(result["search"]["attempts"], 2);
+    assert!(
+        result["search"]["trials"][0]["result"]
+            .as_str()
+            .unwrap()
+            .starts_with("remainder: check_1")
+    );
+    assert!(!repo.root.join("../out").exists());
+}
+
+#[test]
+fn rejects_a_leaking_feature_on_the_other_side() {
+    let repo = pair();
+    let r = repo.json(&split("grep -q '= 1' lib.ts", "true"), 1);
+    assert_eq!(r["status"], "unsplittable");
+    assert!(
+        r["search"]["trials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|trial| trial["result"]
+                .as_str()
+                .unwrap()
+                .contains("remainder: feature must fail"))
+    );
+}
+
+#[test]
+fn exhausted_budget_and_broken_commands_are_not_negative_proofs() {
+    let repo = pair();
+    let mut args = split(B, "true");
+    args.extend(["--budget", "1"]);
+    let result = repo.json(&args, 3);
+    assert_eq!(result["status"], "inconclusive");
+    assert_eq!(result["search"]["minimum_proven"], false);
+    assert_eq!(result["search"]["attempts"], 1);
+    for (feature, check, expected) in [
+        ("exit 127", "true", "exited with 127"),
+        (A, "kill -TERM $$", "signal"),
+    ] {
+        let r = repo.json(&split(feature, check), 3);
+        assert!(r["reason"].as_str().unwrap().contains(expected));
+    }
+    assert!(!repo.root.join("../out").exists());
+}
+
+#[test]
+fn preflight_rejects_weak_or_impossible_tests_and_broken_baselines() {
+    let repo = pair();
+    for (feature, check, reason) in [
+        ("true", "true", "base: feature must fail"),
+        ("false", "true", "target: feature must pass"),
+        (A, "false", "base: check_1"),
+        (A, "grep -q 'b = 0' lib.ts", "target: check_1"),
+    ] {
+        let r = repo.json(&split(feature, check), 2);
+        assert_eq!(r["status"], "invalid_checks");
+        assert!(r["reason"].as_str().unwrap().starts_with(reason));
+        assert_eq!(r["search"]["attempts"], 0);
+    }
+    assert!(!repo.root.join("../out").exists());
+}
+
+#[test]
+fn timeout_stops_a_process_group_and_writes_no_bundle() {
+    let repo = pair();
+    let mut args = split(A, "sleep 20 & wait");
+    args.extend(["--timeout", "1"]);
+    let start = std::time::Instant::now();
+    let r = repo.json(&args, 3);
+    assert!(start.elapsed().as_secs() < 10);
+    assert_eq!(r["reason"], "base: check_1 timed out");
+    assert!(!repo.root.join("../out").exists());
+}
+
+#[test]
+fn refuses_symlink_snapshots_before_running_checks() {
+    let repo = pair();
+    std::os::unix::fs::symlink("../external", repo.root.join("link")).unwrap();
+    repo.commit();
+    let r = repo.json(&split(A, "exit 127"), 2);
+    assert!(r["message"].as_str().unwrap().contains("symlink"));
+}

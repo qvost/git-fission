@@ -1,6 +1,8 @@
+mod check;
 mod diff;
 mod git;
 mod patch;
+mod search;
 mod tree;
 
 use std::{path::PathBuf, process::ExitCode};
@@ -25,6 +27,16 @@ struct Cli {
 enum Action {
     /// List the changes that can be assigned to either patch.
     Inspect(Range),
+    /// Search for two independently working patches. Runs trusted shell commands.
+    Split {
+        #[command(flatten)]
+        range: Range,
+        #[command(flatten)]
+        options: search::Options,
+        /// New directory outside the source repository. Created only on success.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Export a manual split and verify patch replay without running checks.
     Partition {
         #[command(flatten)]
@@ -51,9 +63,56 @@ struct Range {
     paths: Vec<String>,
 }
 
-fn run(cli: &Cli) -> Result<()> {
+fn run(cli: &Cli) -> Result<u8> {
     let store = Store::open()?;
     match &cli.action {
+        Action::Split {
+            range,
+            options,
+            out,
+        } => {
+            let dir = git::destination(out)?;
+            let diff = Diff::read(&store, &range.from, &range.to, &range.paths)?;
+            let builder = tree::Builder::new(&store, &diff)?;
+            let mut trace = search::Trace::default();
+            let outcome = trace.search(&builder, options)?;
+            let bundle = outcome
+                .selected
+                .map(|units| patch::Bundle::build(&builder, units))
+                .transpose()?;
+            let split = bundle.as_ref().map(|b| &b.split);
+            let report = serde_json::to_string_pretty(&serde_json::json!({
+                "schema": 1, "status": outcome.status, "reason": outcome.reason,
+                "diff": diff, "scoped_tree": builder.scoped_tree, "split": split,
+                "search": { "strategy": "exact", "minimum_proven": split.is_some(), "budget": options.budget,
+                    "attempts": trace.trials.len(), "trials": trace.trials },
+                "timeout_seconds": options.checks.timeout, "checks": trace.checks,
+            }))?;
+            if let Some(bundle) = &bundle {
+                bundle.save(&dir, &report)?;
+            }
+            if cli.json {
+                println!("{report}");
+            } else {
+                if let Some(split) = split {
+                    println!(
+                        "Verified feature {:?} and remainder {:?}",
+                        split.feature.units, split.remainder.units
+                    );
+                    println!("Both patch orders reproduced {}", builder.scoped_tree);
+                    println!("Wrote {dir:?}");
+                } else {
+                    eprintln!("No patches written. {}", outcome.reason);
+                }
+                eprintln!(
+                    "{} candidates, {} checks, {} cache hits",
+                    trace.trials.len(),
+                    trace.checks.runs,
+                    trace.checks.cache_hits
+                );
+            }
+            return Ok(outcome.status.exit());
+        }
         Action::Inspect(range) => {
             let diff = Diff::read(&store, &range.from, &range.to, &range.paths)?;
             if cli.json {
@@ -81,13 +140,13 @@ fn run(cli: &Cli) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(0)
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(error) => {
             if cli.json {
                 println!(

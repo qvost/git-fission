@@ -1,6 +1,8 @@
 # git-fission
 
-Inspect the individual edits between two Git revisions. Each numbered unit is a zero-context Git hunk, or a whole file for additions, deletions, mode changes and binary diffs.
+Split the changes between two Git revisions into independently tested patches. Supply a test for the behavior you want to extract and a baseline check that both sides must pass. You can require a second behavior on the remaining side.
+
+Install from this checkout with stable Rust on Linux or macOS. You also need Git on PATH.
 
 ```sh
 cargo install --locked --path .
@@ -10,7 +12,32 @@ git fission inspect --from HEAD~2 --path src/index.ts --json
 
 Paths are literal filenames relative to the repository root. Repeat `--path` to include more files. The index and working tree are ignored. Git reads the selected trees through a temporary repository. Inspect never runs project code.
 
-MIT license. Copyright 2026 qvost.
+## Find a split
+
+Run only in a trusted project with commands you trust. Each shell command runs in a fresh temporary checkout with your user permissions and environment. There is no sandbox. The checkout has no source Git metadata, untracked dependencies or local build products. Use installed tools or an absolute path to a trusted test runner. No commands are discovered or installed.
+
+```sh
+git fission split --from main --to HEAD \
+  --check 'sh tests/baseline.sh' \
+  --feature 'sh tests/jitter.sh' \
+  --remainder 'sh tests/near-miss.sh' \
+  --out ../patches
+```
+
+Keep test drivers available across revisions. Tests should check behavior and fail when it is absent, including on the base. Repeat `--check` for additional constraints such as a compiler. Each command starts clean, so put build and test steps that share files in one command.
+
+| Tree | Every check | Feature | Remainder, if given |
+| --- | --- | --- | --- |
+| Base | pass | fail | fail |
+| Target | pass | pass | pass |
+| Feature only | pass | pass | fail |
+| Remainder only | pass | fail | pass |
+
+Each unit is a zero-context Git hunk, or a whole file for additions, deletions, mode changes and binary diffs. Renames count as deletion and addition. The search tries nonempty partitions in increasing feature size. The first valid split proves minimum feature unit count for these checks, assuming deterministic tests. The result cannot establish properties the checks miss. The cache lives for one run and keys results by tree and check.
+
+The default `--budget 512` counts candidate partitions after preflight. `--timeout 60` limits each command in seconds. Exit 0 from a command means pass, 1 through 125 mean failure. Other statuses, signals and timeouts stop the search as inconclusive. Use `--verbose` to stream check output to stderr. Commands and logs are excluded from the evidence.
+
+Use `--json` for machine-readable results, including the ordered search trace, check exits and tree IDs. The CLI returns 0 on success, 1 when every partition failed, 2 for invalid inputs, preconditions or Git errors, and 3 for inconclusive runs. Failed searches write no patches. Verification requires UTF-8 paths and trees without symlinks or submodules.
 
 ## Export a manual split
 
@@ -28,3 +55,5 @@ Use a new directory outside the source repository. Git Fission checks both ways 
 | `remainder.patch` | `after-remainder.patch` |
 
 Use `git apply --index` on each file in a row. The second patch includes the first patch's context. With `--path`, both routes restore the selected paths and keep everything else at the base. The bundle records omitted paths and tree IDs in `evidence.json`. A manual partition runs no tests.
+
+MIT license. Copyright 2026 qvost.
