@@ -1,7 +1,12 @@
-use std::{fs, os::unix::fs::DirBuilderExt, path::Path};
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::tree::{Builder, Selection, complement};
 
@@ -24,6 +29,33 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    pub fn load(builder: &Builder, directory: &Path) -> Result<Self> {
+        let report: Value = serde_json::from_slice(&read_file(directory, "evidence.json")?)
+            .context("invalid evidence.json")?;
+        ensure!(report["schema"] == 1, "unsupported evidence schema");
+        ensure!(
+            report["diff"] == serde_json::to_value(builder.diff)?,
+            "bundle does not describe this diff, check --from, --to and --path"
+        );
+        // Never take revisions, paths, or commands from a saved report.
+        let units = serde_json::from_value(report["split"]["feature"]["units"].clone())
+            .context("missing or invalid feature units")?;
+        let bundle = Self::build(builder, units)?;
+        ensure!(
+            report["split"] == serde_json::to_value(&bundle.split)?,
+            "recorded split disagrees with the selected units"
+        );
+        // build has already replayed all four canonical byte streams. Require
+        // byte equality, including any unapplied data after the last hunk.
+        for (name, bytes) in &bundle.files {
+            ensure!(
+                read_file(directory, name)? == *bytes,
+                "{name} differs from the regenerated patch"
+            );
+        }
+        Ok(bundle)
+    }
+
     pub fn build(builder: &Builder, units: Selection) -> Result<Self> {
         let diff = builder.diff;
         ensure!(
@@ -92,9 +124,30 @@ impl Bundle {
             .create(out)
             .with_context(|| format!("cannot create {out:?}"))?;
         for (name, bytes) in &self.files {
-            fs::write(out.join(name), bytes)?;
+            create_file(out, name, bytes)?;
         }
-        fs::write(out.join("evidence.json"), report)?;
-        Ok(())
+        create_file(out, "evidence.json", report.as_bytes())
     }
+}
+
+fn read_file(directory: &Path, name: &str) -> Result<Vec<u8>> {
+    let path = directory.join(name);
+    ensure!(
+        path.symlink_metadata()
+            .with_context(|| format!("cannot open {name}"))?
+            .is_file(),
+        "expected a regular file for {name}"
+    );
+    fs::read(path).with_context(|| format!("cannot read {name}"))
+}
+
+fn create_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .write(true)
+        .mode(0o600)
+        .create_new(true)
+        .open(directory.join(name))?
+        .write_all(bytes)?;
+    Ok(())
 }

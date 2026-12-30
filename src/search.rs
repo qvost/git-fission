@@ -36,6 +36,7 @@ pub struct Options {
 pub enum Status {
     Verified,
     Unsplittable,
+    Rejected,
     InvalidChecks,
     Inconclusive,
 }
@@ -44,7 +45,7 @@ impl Status {
     pub fn exit(&self) -> u8 {
         match self {
             Self::Verified => 0,
-            Self::Unsplittable => 1,
+            Self::Unsplittable | Self::Rejected => 1,
             Self::InvalidChecks => 2,
             Self::Inconclusive => 3,
         }
@@ -129,8 +130,7 @@ impl Trace {
         Ok(verdict)
     }
 
-    pub fn search(&mut self, builder: &Builder, options: &Options) -> Result<Outcome> {
-        let checks = &options.checks;
+    fn preflight(&mut self, builder: &Builder, checks: &Checks) -> Result<Option<Outcome>> {
         let store = builder.store;
         let base = &builder.diff.base_tree;
         let target = &builder.scoped_tree;
@@ -141,25 +141,53 @@ impl Trace {
             match checks.evaluate(store, &mut self.checks, tree, role)? {
                 Verdict::Pass => (),
                 Verdict::Reject(reason) => {
-                    return Ok(Outcome::failure(
+                    return Ok(Some(Outcome::failure(
                         Status::InvalidChecks,
                         format!("{name}: {reason}"),
-                    ));
+                    )));
                 }
                 Verdict::Stop(reason) => {
-                    return Ok(Outcome::failure(
+                    return Ok(Some(Outcome::failure(
                         Status::Inconclusive,
                         format!("{name}: {reason}"),
-                    ));
+                    )));
                 }
             }
         }
+        Ok(None)
+    }
+
+    pub fn verify(
+        &mut self,
+        builder: &Builder,
+        checks: &Checks,
+        units: &Selection,
+    ) -> Result<Outcome> {
+        if let Some(failure) = self.preflight(builder, checks)? {
+            return Ok(failure);
+        }
+        Ok(match self.attempt(builder, checks, units)? {
+            Verdict::Pass => Outcome {
+                status: Status::Verified,
+                reason: "both patches passed the supplied checks".into(),
+                selected: Some(units.clone()),
+            },
+            Verdict::Reject(reason) => Outcome::failure(Status::Rejected, reason),
+            Verdict::Stop(reason) => Outcome::failure(Status::Inconclusive, reason),
+        })
+    }
+
+    pub fn search(&mut self, builder: &Builder, options: &Options) -> Result<Outcome> {
+        let checks = &options.checks;
         let n = builder.diff.unit_count;
         self.strategy = match options.strategy {
             Strategy::Auto if n <= 9 => Strategy::Exact,
             Strategy::Auto => Strategy::Guided,
             strategy => strategy,
         };
+        if let Some(failure) = self.preflight(builder, checks)? {
+            return Ok(failure);
+        }
         if self.strategy == Strategy::Guided {
             let groups = Groups::infer(builder)?;
             let outcome = self.guided(builder, options, &groups)?;

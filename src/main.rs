@@ -28,6 +28,16 @@ struct Cli {
 enum Action {
     /// List the changes that can be assigned to either patch.
     Inspect(Range),
+    /// Replay saved patches and run newly supplied trusted checks.
+    Verify {
+        #[command(flatten)]
+        range: Range,
+        #[command(flatten)]
+        checks: check::Checks,
+        /// Directory containing evidence.json and all four patches.
+        #[arg(long)]
+        bundle: PathBuf,
+    },
     /// Search for two independently working patches. Runs trusted shell commands.
     Split {
         #[command(flatten)]
@@ -67,6 +77,32 @@ struct Range {
 fn run(cli: &Cli) -> Result<u8> {
     let store = Store::open()?;
     match &cli.action {
+        Action::Verify {
+            range,
+            checks,
+            bundle,
+        } => {
+            let diff = Diff::read(&store, &range.from, &range.to, &range.paths)?;
+            let builder = tree::Builder::new(&store, &diff)?;
+            let saved = patch::Bundle::load(&builder, bundle)?;
+            let mut trace = search::Trace::default();
+            let outcome = trace.verify(&builder, checks, &saved.split.feature.units)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "schema": 1, "status": outcome.status, "reason": outcome.reason,
+                        "diff": diff, "scoped_tree": builder.scoped_tree, "split": saved.split,
+                        "timeout_seconds": checks.timeout, "checks": trace.checks,
+                        "trials": trace.trials,
+                    })
+                );
+            } else {
+                println!("Replayed both patch orders to {}", builder.scoped_tree);
+                println!("{}", outcome.reason);
+            }
+            return Ok(outcome.status.exit());
+        }
         Action::Split {
             range,
             options,
@@ -147,7 +183,17 @@ fn run(cli: &Cli) -> Result<u8> {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if error.use_stderr() && std::env::args_os().any(|arg| arg == "--json") => {
+            println!(
+                "{}",
+                serde_json::json!({"status": "error", "message": error.to_string()})
+            );
+            return ExitCode::from(2);
+        }
+        Err(error) => error.exit(),
+    };
     match run(&cli) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {

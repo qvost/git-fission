@@ -68,7 +68,20 @@ Guided search tries to move chunks and then individual units out of the first va
 
 The default `--budget 512` counts candidate partitions after preflight. `--timeout 60` limits each command in seconds. Exit 0 from a command means pass, 1 through 125 mean failure. Other statuses, signals and timeouts stop the search as inconclusive. Use `--verbose` to stream check output to stderr. Commands and logs are excluded from the evidence.
 
-Use `--json` for machine-readable results, including the ordered search trace, check exits and tree IDs. The CLI returns 0 on success, 1 when every partition failed, 2 for invalid inputs, preconditions or Git errors, and 3 for inconclusive runs. Failed searches write no patches. Verification requires UTF-8 paths and trees without symlinks or submodules.
+Use `--json` for machine-readable results, including the ordered search trace, check exits and tree IDs. The CLI returns 0 on success, 1 when every partition failed or a saved split failed verification, 2 for invalid inputs, preconditions or Git errors, and 3 for inconclusive runs. Failed searches write no patches. Verification requires UTF-8 paths and trees without symlinks or submodules.
+
+## Check a saved split
+
+Supply the same revisions and path selection, plus your own trusted checks. This works for both searched and manual splits.
+
+```sh
+git fission verify --from main --to HEAD --bundle ../patches \
+  --check 'sh tests/baseline.sh' \
+  --feature 'sh tests/jitter.sh' \
+  --remainder 'sh tests/near-miss.sh'
+```
+
+The verifier regenerates and replays all four patches, compares their bytes and tree IDs, then checks the base, target and both sides afresh. It ignores saved test results and never reads commands from the bundle. It leaves the bundle untouched. A Git version that produces different diff bytes can cause verification to fail. Verification checks the supplied split only and makes no minimality claim.
 
 ## Apply the patches
 

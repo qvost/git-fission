@@ -413,3 +413,107 @@ fn guided_search_reports_inconclusive_when_seeds_fail() {
     assert_eq!(r["search"]["attempts"], 2);
     assert!(r["split"].is_null());
 }
+
+#[test]
+fn verify_replays_a_manual_bundle_with_fresh_commands_and_no_search() {
+    let repo = pair();
+    let bundle = repo.json(
+        &[
+            "partition",
+            "--from",
+            "HEAD^",
+            "--take",
+            "2",
+            "--out",
+            "../out",
+        ],
+        0,
+    );
+    let mut args = [
+        "verify",
+        "--from",
+        "HEAD^",
+        "--check",
+        "true",
+        "--feature",
+        B,
+        "--bundle",
+        "../out",
+    ];
+    let verified = repo.json(&args, 0);
+    assert_eq!(verified["status"], "verified");
+    assert_eq!(verified["checks"]["runs"], 8);
+    assert_eq!(verified["split"], bundle["split"]);
+    assert!(verified.get("search").is_none());
+    args[6] = A;
+    assert_eq!(repo.json(&args, 1)["status"], "rejected");
+    args[2] = "HEAD";
+    assert!(
+        repo.json(&args, 2)["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not describe")
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(repo.root.join("../out/evidence.json")).unwrap()).unwrap();
+    assert_eq!(bundle, saved);
+}
+
+#[test]
+fn verify_rejects_corrupted_patches_and_inconsistent_evidence_before_checks() {
+    let repo = pair();
+    let mut report = repo.json(&split(A, "true"), 0);
+    let args = [
+        "verify",
+        "--from",
+        "HEAD^",
+        "--check",
+        "exit 127",
+        "--feature",
+        A,
+        "--bundle",
+        "../out",
+    ];
+    for name in ["feature", "remainder", "after-feature", "after-remainder"] {
+        let path = repo.root.join(format!("../out/{name}.patch"));
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, [bytes.as_slice(), b"extra data"].concat()).unwrap();
+        assert!(
+            repo.json(&args, 2)["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{name}.patch differs"))
+        );
+        fs::write(&path, &bytes).unwrap();
+    }
+    report["split"]["reassembled_tree"] = Value::from("HEAD");
+    repo.write(
+        "../out/evidence.json",
+        &serde_json::to_vec(&report).unwrap(),
+    );
+    assert!(
+        repo.json(&args, 2)["message"]
+            .as_str()
+            .unwrap()
+            .contains("disagrees")
+    );
+}
+
+#[test]
+fn json_usage_errors_and_verbose_output_keep_stdout_machine_readable() {
+    let repo = pair();
+    let bad = repo.json(&["split", "--from", "HEAD^", "--budget", "0"], 2);
+    assert_eq!(bad["status"], "error");
+    let mut args = split(A, "echo output-marker; echo error-marker >&2");
+    args.push("--verbose");
+    let output = repo.run(&args);
+    assert!(output.status.success());
+    let json = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap()["status"],
+        "verified"
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("output-marker") && stderr.contains("error-marker"));
+    assert!(!json.contains("marker"));
+}
