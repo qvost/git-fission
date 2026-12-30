@@ -10,7 +10,7 @@ Use stable Rust, a C compiler, Git and a Unix shell. The demos also need Node an
 git clone https://github.com/qvost/git-fission.git
 cd git-fission
 cargo install --locked --path .
-git fission --help
+git fission -h
 ```
 
 The [shop demo](demo/run.sh) creates two commits in a disposable Git repository. One file mixes coupons and store pickup. The script searches for a split, checks both behaviors and applies the exported patches in both orders. Run these commands from the git-fission checkout. Omit the directory argument to discard the patches after the demo.

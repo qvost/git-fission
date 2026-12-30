@@ -20,8 +20,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo build --locked
+      - name: Install the Git subcommand
+        run: |
+          cargo install --locked --path . --root "$RUNNER_TEMP/cli"
+          PATH="$RUNNER_TEMP/cli/bin:$PATH" git fission -h
       - name: Run the TypeScript demo
         run: |
           npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --ignore-scripts typescript@5.9.3
-          PATH="$PWD/target/debug:$RUNNER_TEMP/tools/node_modules/.bin:$PATH" ./demo/run.sh
+          PATH="$RUNNER_TEMP/cli/bin:$RUNNER_TEMP/tools/node_modules/.bin:$PATH" ./demo/run.sh
