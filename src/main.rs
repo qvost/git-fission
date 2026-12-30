@@ -1,6 +1,7 @@
 mod check;
 mod diff;
 mod git;
+mod groups;
 mod patch;
 mod search;
 mod tree;
@@ -84,7 +85,8 @@ fn run(cli: &Cli) -> Result<u8> {
             let report = serde_json::to_string_pretty(&serde_json::json!({
                 "schema": 1, "status": outcome.status, "reason": outcome.reason,
                 "diff": diff, "scoped_tree": builder.scoped_tree, "split": split,
-                "search": { "strategy": "exact", "minimum_proven": split.is_some(), "budget": options.budget,
+                "search": { "strategy": trace.strategy, "groups": trace.groups, "minimum_proven": trace.minimum_proven,
+                    "one_minimal": trace.one_minimal, "budget": options.budget,
                     "attempts": trace.trials.len(), "trials": trace.trials },
                 "timeout_seconds": options.checks.timeout, "checks": trace.checks,
             }))?;
@@ -100,6 +102,7 @@ fn run(cli: &Cli) -> Result<u8> {
                         split.feature.units, split.remainder.units
                     );
                     println!("Both patch orders reproduced {}", builder.scoped_tree);
+                    println!("{}", outcome.reason);
                     println!("Wrote {dir:?}");
                 } else {
                     eprintln!("No patches written. {}", outcome.reason);

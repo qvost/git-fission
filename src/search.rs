@@ -1,13 +1,23 @@
-use std::num::NonZeroUsize;
+use std::{collections::BTreeSet, num::NonZeroUsize};
 
 use anyhow::Result;
-use clap::Args;
+use clap::{Args, ValueEnum};
 use serde::Serialize;
 
 use crate::{
     check::{Checks, Evidence, Role, Verdict},
+    groups::Groups,
     tree::{Builder, Selection, complement},
 };
+
+#[derive(Clone, Copy, Default, Serialize, ValueEnum, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Strategy {
+    #[default]
+    Auto,
+    Exact,
+    Guided,
+}
 
 #[derive(Args)]
 pub struct Options {
@@ -16,6 +26,9 @@ pub struct Options {
     /// Maximum number of candidate partitions to evaluate, excluding preflight.
     #[arg(long, default_value = "512")]
     pub budget: NonZeroUsize,
+    /// Auto uses exact search up to nine units and guided search above that.
+    #[arg(long, value_enum, default_value = "auto")]
+    pub strategy: Strategy,
 }
 
 #[derive(Serialize)]
@@ -50,6 +63,10 @@ pub struct Trial {
 pub struct Trace {
     pub trials: Vec<Trial>,
     pub checks: Evidence,
+    pub strategy: Strategy,
+    pub groups: Option<Groups>,
+    pub minimum_proven: bool,
+    pub one_minimal: bool,
 }
 
 pub struct Outcome {
@@ -137,7 +154,19 @@ impl Trace {
                 }
             }
         }
-        for units in candidates(builder.diff.unit_count) {
+        let n = builder.diff.unit_count;
+        self.strategy = match options.strategy {
+            Strategy::Auto if n <= 9 => Strategy::Exact,
+            Strategy::Auto => Strategy::Guided,
+            strategy => strategy,
+        };
+        if self.strategy == Strategy::Guided {
+            let groups = Groups::infer(builder)?;
+            let outcome = self.guided(builder, options, &groups)?;
+            self.groups = Some(groups);
+            return Ok(outcome);
+        }
+        for units in candidates(n) {
             if self.trials.len() >= options.budget.get() {
                 return Ok(Outcome::failure(
                     Status::Inconclusive,
@@ -146,6 +175,8 @@ impl Trace {
             }
             match self.attempt(builder, checks, &units)? {
                 Verdict::Pass => {
+                    self.minimum_proven = true;
+                    self.one_minimal = true;
                     return Ok(Outcome {
                         status: Status::Verified,
                         reason: "fewest feature units among valid partitions".into(),
@@ -160,6 +191,105 @@ impl Trace {
             Status::Unsplittable,
             "all nonempty partitions rejected",
         ))
+    }
+
+    fn guided(&mut self, builder: &Builder, options: &Options, groups: &Groups) -> Result<Outcome> {
+        let n = builder.diff.unit_count;
+        let mut tried = BTreeSet::new();
+        let singletons: Vec<_> = (1..=n).map(|i| Selection::from([i])).collect();
+        let layers = [
+            &groups.dependencies,
+            &groups.syntax,
+            &groups.files,
+            &singletons,
+        ];
+        let seeds = layers.into_iter().flat_map(|layer| layer.iter().cloned());
+        let unions = layers.into_iter().flat_map(|layer| {
+            candidates(layer.len())
+                .skip(layer.len())
+                .take(options.budget.get())
+                .map(|ids| {
+                    ids.into_iter()
+                        .flat_map(|i| layer[i - 1].iter().copied())
+                        .collect()
+                })
+        });
+        for start in seeds.chain(unions) {
+            if start.len() == n {
+                continue;
+            }
+            for units in [start.clone(), complement(n, &start)] {
+                if !tried.insert(units.clone()) {
+                    continue;
+                }
+                if self.trials.len() >= options.budget.get() {
+                    return Ok(Outcome::failure(
+                        Status::Inconclusive,
+                        "candidate budget exhausted",
+                    ));
+                }
+                match self.attempt(builder, &options.checks, &units)? {
+                    Verdict::Reject(_) => (),
+                    Verdict::Stop(reason) => {
+                        return Ok(Outcome::failure(Status::Inconclusive, reason));
+                    }
+                    Verdict::Pass => return self.minimize(builder, options, units, tried),
+                }
+            }
+        }
+        Ok(Outcome::failure(
+            Status::Inconclusive,
+            "guided search found no valid partition",
+        ))
+    }
+
+    // Remove chunks, then individual units. Every proposal must still satisfy
+    // both sides. Restart after a successful move because tests can be nonmonotone.
+    fn minimize(
+        &mut self,
+        builder: &Builder,
+        options: &Options,
+        mut best: Selection,
+        mut tried: BTreeSet<Selection>,
+    ) -> Result<Outcome> {
+        let mut width = best.len() / 2;
+        'shrink: while width > 0 {
+            let ids: Vec<_> = best.iter().copied().collect();
+            for chunk in ids.chunks(width) {
+                let mut smaller = best.clone();
+                for id in chunk {
+                    smaller.remove(id);
+                }
+                if !tried.insert(smaller.clone()) {
+                    continue;
+                }
+                if self.trials.len() >= options.budget.get() {
+                    return Ok(Outcome {
+                        status: Status::Verified,
+                        selected: Some(best),
+                        reason: "verified, budget exhausted during minimization".into(),
+                    });
+                }
+                match self.attempt(builder, &options.checks, &smaller)? {
+                    Verdict::Pass => {
+                        best = smaller;
+                        width = best.len() / 2;
+                        continue 'shrink;
+                    }
+                    Verdict::Reject(_) => (),
+                    Verdict::Stop(reason) => {
+                        return Ok(Outcome::failure(Status::Inconclusive, reason));
+                    }
+                }
+            }
+            width /= 2;
+        }
+        self.one_minimal = true;
+        Ok(Outcome {
+            status: Status::Verified,
+            selected: Some(best),
+            reason: "no single feature unit can move to the remainder".into(),
+        })
     }
 }
 

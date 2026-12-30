@@ -344,3 +344,72 @@ fn refuses_symlink_snapshots_before_running_checks() {
     let r = repo.json(&split(A, "exit 127"), 2);
     assert!(r["message"].as_str().unwrap().contains("symlink"));
 }
+
+#[test]
+fn guided_search_uses_typescript_links_and_does_not_claim_a_minimum() {
+    let repo = Repo::new();
+    repo.write(
+        "a.ts",
+        b"export function total(n: number) {\n  return n\n}\n",
+    );
+    repo.commit();
+    repo.write(
+        "a.ts",
+        b"import { fee } from './b'\nexport function total(n: number) {\n  return n + fee\n}\n",
+    );
+    repo.write("b.ts", b"export const fee = 4\n");
+    for i in 0..8 {
+        repo.write(&format!("notes-{i}"), b"extra");
+    }
+    repo.commit();
+    let mut args = split(
+        "grep -q 'return n + fee' a.ts",
+        "! grep -q fee a.ts || { grep -q import a.ts && test -e b.ts; }",
+    );
+    args.extend(["--budget", "1"]);
+    let r = repo.json(&args, 0);
+    assert_eq!(r["search"]["strategy"], "guided");
+    assert_eq!(
+        r["search"]["groups"]["dependencies"][0],
+        serde_json::json!([1, 2, 3])
+    );
+    assert_eq!(r["split"]["feature"]["units"], serde_json::json!([1, 2, 3]));
+    assert_eq!(r["search"]["minimum_proven"], false);
+    assert_eq!(r["search"]["one_minimal"], false);
+    assert!(r["reason"].as_str().unwrap().contains("budget"));
+}
+
+#[test]
+fn guided_search_can_break_a_syntax_group_and_minimize_a_valid_split() {
+    let repo = Repo::new();
+    repo.write(
+        "a.ts",
+        b"function test() {\nconst a = 0\n// keep\nconst b = 0\n}\n",
+    );
+    repo.commit();
+    repo.write(
+        "a.ts",
+        b"function test() {\nconst a = 1\n// keep\nconst b = 1\n}\n",
+    );
+    repo.write("other", b"extra");
+    repo.commit();
+    let mut args = split("grep -q 'b = 1' a.ts", "true");
+    args.extend(["--strategy", "guided"]);
+    let r = repo.json(&args, 0);
+    assert_eq!(r["search"]["trials"][0]["units"], serde_json::json!([1, 2]));
+    assert_eq!(r["search"]["trials"][0]["result"], "accepted");
+    assert_eq!(r["split"]["feature"]["units"], serde_json::json!([2]));
+    assert_eq!(r["search"]["minimum_proven"], false);
+    assert_eq!(r["search"]["one_minimal"], true);
+}
+
+#[test]
+fn guided_search_reports_inconclusive_when_seeds_fail() {
+    let repo = pair();
+    let mut args = split("grep -q '= 1' lib.ts", "true");
+    args.extend(["--strategy", "guided"]);
+    let r = repo.json(&args, 3);
+    assert_eq!(r["status"], "inconclusive");
+    assert_eq!(r["search"]["attempts"], 2);
+    assert!(r["split"].is_null());
+}

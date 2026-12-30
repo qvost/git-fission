@@ -33,7 +33,15 @@ Keep test drivers available across revisions. Tests should check behavior and fa
 | Feature only | pass | pass | fail |
 | Remainder only | pass | fail | pass |
 
-Each unit is a zero-context Git hunk, or a whole file for additions, deletions, mode changes and binary diffs. Renames count as deletion and addition. The search tries nonempty partitions in increasing feature size. The first valid split proves minimum feature unit count for these checks, assuming deterministic tests. The result cannot establish properties the checks miss. The cache lives for one run and keys results by tree and check.
+## How the search works
+
+Each unit is a zero-context Git hunk, or a whole file for additions, deletions, mode changes and binary diffs. Renames count as deletion and addition. The cache lives for one run and keys results by tree and check. Use deterministic checks. The result cannot establish properties the checks miss.
+
+By default, up to nine units use `--strategy exact`. It tries nonempty partitions in increasing feature size. The first valid split proves minimum feature unit count for these checks. Exhausting all candidates proves there is no split of these units.
+
+Larger diffs use `--strategy guided`. Tree-sitter groups edits in a TypeScript or TSX statement and connects changed declarations to uses by name. That can miss aliases or connect unrelated scopes. Files over 2 MiB, parse errors and other languages skip syntax analysis. The search tries those groups, files, individual edits, combinations and their complements within budget. Every candidate must pass the same checks as exact search.
+
+Guided search tries to move chunks and then individual units out of the first valid feature patch. The report sets `one_minimal` when no single unit can move and preserve the checks. A budget stop during minimization keeps the last verified split and leaves that flag false. Guided search never claims a global minimum. If it finds nothing, the result is inconclusive.
 
 The default `--budget 512` counts candidate partitions after preflight. `--timeout 60` limits each command in seconds. Exit 0 from a command means pass, 1 through 125 mean failure. Other statuses, signals and timeouts stop the search as inconclusive. Use `--verbose` to stream check output to stderr. Commands and logs are excluded from the evidence.
 
