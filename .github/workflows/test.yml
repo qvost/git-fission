@@ -1,0 +1,27 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: 3
+  RUST_TEST_THREADS: 3
+
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - name: Run the TypeScript demo
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --ignore-scripts typescript@5.9.3
+          PATH="$PWD/target/debug:$RUNNER_TEMP/tools/node_modules/.bin:$PATH" ./demo/run.sh

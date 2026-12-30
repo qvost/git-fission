@@ -2,17 +2,40 @@
 
 Split the changes between two Git revisions into independently tested patches. Supply a test for the behavior you want to extract and a baseline check that both sides must pass. You can require a second behavior on the remaining side.
 
-Install from this checkout with stable Rust on Linux or macOS. You also need Git on PATH.
+## Install and try it
+
+Use stable Rust, a C compiler, Git and a Unix shell. The demos also need Node and TypeScript. This builds from source and installs the Git subcommand in Cargo's bin directory.
 
 ```sh
+git clone https://github.com/qvost/git-fission.git
+cd git-fission
 cargo install --locked --path .
+git fission --help
+```
+
+The [shop demo](demo/run.sh) creates two commits in a disposable Git repository. One file mixes coupons and store pickup. The script searches for a split, checks both behaviors and applies the exported patches in both orders. Run these commands from the git-fission checkout. Omit the directory argument to discard the patches after the demo.
+
+```sh
+npm install --prefix target/tools --ignore-scripts typescript@5.9.3 tsx@4.20.6
+export PATH="$PWD/target/tools/node_modules/.bin:$PATH"
+./demo/run.sh ../shop-patches
+```
+
+```text
+Verified feature {1, 3} and remainder {2, 4}
+Both patch orders reproduced fb55ac46324ba834e3d477237fed1112f5097fc4
+```
+
+Hunk 3 passes the coupon test on its own. The compiler rejects it until hunk 1 also adds the coupon field to the cart interface.
+
+## Find a split
+
+Start in your own repository. Inspect reads committed trees and never runs project code. Uncommitted and staged edits are ignored. The target defaults to HEAD. Paths are literal filenames relative to the repository root. Repeat `--path` to include more files.
+
+```sh
 git fission inspect --from main --to HEAD
 git fission inspect --from HEAD~2 --path src/index.ts --json
 ```
-
-Paths are literal filenames relative to the repository root. Repeat `--path` to include more files. The index and working tree are ignored. Git reads the selected trees through a temporary repository. Inspect never runs project code.
-
-## Find a split
 
 Run only in a trusted project with commands you trust. Each shell command runs in a fresh temporary checkout with your user permissions and environment. There is no sandbox. The checkout has no source Git metadata, untracked dependencies or local build products. Use installed tools or an absolute path to a trusted test runner. No commands are discovered or installed.
 
@@ -47,9 +70,9 @@ The default `--budget 512` counts candidate partitions after preflight. `--timeo
 
 Use `--json` for machine-readable results, including the ordered search trace, check exits and tree IDs. The CLI returns 0 on success, 1 when every partition failed, 2 for invalid inputs, preconditions or Git errors, and 3 for inconclusive runs. Failed searches write no patches. Verification requires UTF-8 paths and trees without symlinks or submodules.
 
-## Export a manual split
+## Apply the patches
 
-Choose IDs from the same inspection. The remaining IDs form the second patch.
+Both `split` and `partition` produce the same four patch files. Use `partition` to choose IDs manually from the same inspection. The remaining IDs form the second patch. A manual partition runs no tests.
 
 ```sh
 git fission partition --from main --take 1,3 --out ../patches
@@ -62,6 +85,27 @@ Use a new directory outside the source repository. Git Fission checks both ways 
 | `feature.patch` | `after-feature.patch` |
 | `remainder.patch` | `after-remainder.patch` |
 
-Use `git apply --index` on each file in a row. The second patch includes the first patch's context. With `--path`, both routes restore the selected paths and keep everything else at the base. The bundle records omitted paths and tree IDs in `evidence.json`. A manual partition runs no tests.
+Use `git apply --index` on each file in a row, starting from a clean checkout of the base. Review and commit the first patch before continuing if you want separate commits. The second patch includes the first patch's context. With `--path`, both routes restore the selected paths and keep everything else at the base. The bundle records omitted paths and tree IDs in `evidence.json`.
+
+## Reproduce a real split
+
+The [desync example](demo/desync.sh) checks only `src/simulation.ts` between [two pinned revisions](https://github.com/qvost/desync/compare/d1e6612...9abcaf4). It keeps the six original tests, extracts the jitter and near-miss tests from the target and type-checks the module in strict mode. Link sharing and changes to the test file stay outside the patches. The example uses the same tools as the shop demo.
+
+```sh
+git clone https://github.com/qvost/desync.git ../desync
+./demo/desync.sh ../desync ../guided guided
+./demo/desync.sh ../desync ../exact exact
+cmp ../guided/feature.patch ../exact/feature.patch
+```
+
+On this diff, both strategies isolated jitter in hunks 2, 3, 4 and 5. Hunks 1, 6 and 7 implemented the near miss. Exact search evaluated 84 candidates. Guided search evaluated 9, including minimization.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
 
 MIT license. Copyright 2026 qvost.
